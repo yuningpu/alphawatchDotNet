@@ -1,7 +1,12 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { StockQuote, WatchlistItem, MarketRow } from '../models/stock';
+import {
+  StockQuote,
+  WatchlistItem,
+  MarketRow,
+  ClaudeStockData,
+} from '../models/stock';
 
 const API_BASE = '/api';
 
@@ -39,6 +44,13 @@ export class StockService {
   /** Configured ticker symbols (from backend config.json). */
   getConfig(): Observable<{ symbols: string[] }> {
     return this.http.get<{ symbols: string[] }>(`${API_BASE}/config`);
+  }
+
+  /** Stock data from Claude (per claude-prompts/stock-price.md lookup). */
+  getClaudeStock(symbol: string): Observable<ClaudeStockData> {
+    return this.http.get<ClaudeStockData>(
+      `${API_BASE}/claude/stock/${encodeURIComponent(symbol)}`
+    );
   }
 
   health(): Observable<{ status: string; service: string }> {

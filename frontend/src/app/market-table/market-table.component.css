@@ -40,6 +40,18 @@
   color: #111827;
 }
 
+.market-table td.company {
+  color: #6b7280;
+  font-size: 0.875rem;
+}
+
+.market-table td.session {
+  font-size: 0.75rem;
+  color: #6b7280;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
 .market-table td.close {
   color: #6b7280;
 }

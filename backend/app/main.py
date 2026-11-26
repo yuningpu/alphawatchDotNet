@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -32,20 +32,24 @@ BACKEND_DIR = APP_DIR.parent
 DATA_FILE = BACKEND_DIR / "watchlist.json"
 
 # Load environment variables from backend/.env (never committed to git)
-load_dotenv(BACKEND_DIR / ".env")
-FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+_ENV_FILE = BACKEND_DIR / ".env"
+load_dotenv(_ENV_FILE)
+# Parse the .env directly too, so an empty pre-existing env var (e.g. set to ""
+# in the shell/IDE) does not shadow the real value from the file.
+_ENV_VALUES = dotenv_values(_ENV_FILE)
 
-# Placeholder prompt - customize this to change how Claude analyzes a stock.
-# The {symbol} and {quote_block} placeholders are filled in per request.
-CLAUDE_PROMPT_TEMPLATE = """You are a market analyst for a stock watchlist app.
 
-Here is the latest data for {symbol}:
-{quote_block}
+def _get_secret(name: str) -> str:
+    """Return a config value, preferring a non-empty environment variable,
+    then falling back to the value from backend/.env."""
+    value = (os.getenv(name) or "").strip()
+    if not value:
+        value = (_ENV_VALUES.get(name) or "").strip()
+    return value
 
-Using ONLY the data above, write a concise plain-English summary (2-3 sentences)
-describing the current price and the day's move. Do not invent prices and do not
-give financial advice."""
+
+FINNHUB_API_KEY = _get_secret("FINNHUB_API_KEY")
+ANTHROPIC_API_KEY = _get_secret("ANTHROPIC_API_KEY")
 
 # Claude client (only created when an API key is present)
 _claude_client = None
@@ -53,10 +57,33 @@ if ANTHROPIC_API_KEY:
     try:
         from anthropic import Anthropic
 
-        _claude_client = Anthropic(api_key=ANTHROPIC_API_KEY)
+        # Explicit base_url to avoid an ANTHROPIC_BASE_URL env var that may point
+        # at OpenRouter; we want Anthropic's own API.
+        _claude_client = Anthropic(
+            api_key=ANTHROPIC_API_KEY,
+            base_url="https://api.anthropic.com",
+        )
     except Exception as exc:  # noqa: BLE001
         log.warning("Could not initialize Anthropic client: %s", exc)
         _claude_client = None
+
+# ---------------------------------------------------------------------------
+# Claude prompt files (editable .md files the user maintains)
+# ---------------------------------------------------------------------------
+
+PROMPTS_DIR = APP_DIR / "claude-prompts"
+STOCK_PROMPT_FILE = PROMPTS_DIR / "stock-price.md"
+
+
+def _load_prompt_template(file_path: Path) -> str | None:
+    try:
+        return file_path.read_text(encoding="utf-8").strip()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not read prompt file %s: %s", file_path, exc)
+        return None
+
+
+STOCK_PROMPT_TEMPLATE = _load_prompt_template(STOCK_PROMPT_FILE)
 
 # Configured symbols (never hardcoded - see app/config.json)
 CONFIG_FILE = APP_DIR / "config.json"
@@ -223,65 +250,49 @@ def get_summary(symbol: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Claude analysis (AI-powered stock commentary)
+# Claude stock data lookup
 # ---------------------------------------------------------------------------
 
 
-class ClaudeAnalysisRequest(BaseModel):
-    symbol: str
+def _claude_stock_data(symbol: str) -> dict[str, Any] | None:
+    """Ask Claude to look up stock data using the prompt file and return parsed JSON.
 
-
-class ClaudeAnalysisResponse(BaseModel):
-    symbol: str
-    quote: dict[str, Any]
-    analysis: str
-    mock: bool
-
-
-def _build_quote_block(quote: dict[str, Any]) -> str:
-    """Turn a quote dict into a short text block for Claude."""
-    lines = []
-    if "price" in quote:
-        lines.append(f"Current price: ${quote['price']}")
-    if "close" in quote:
-        lines.append(f"Close (today): ${quote['close']}")
-    if "current_price" in quote:
-        lines.append(f"Current price: ${quote['current_price']}")
-    if "change" in quote:
-        lines.append(f"Change: {quote['change']} ({quote.get('changePercent', 0)}%)")
-    if "currency" in quote:
-        lines.append(f"Currency: {quote['currency']}")
-    if "exchange" in quote:
-        lines.append(f"Exchange: {quote['exchange']}")
-    if "name" in quote:
-        lines.append(f"Name: {quote['name']}")
-    return "\n".join(lines)
-
-
-def _claude_analysis(symbol: str, quote: dict[str, Any]) -> str | None:
-    """Ask Claude to summarize the stock quote using CLAUDE_PROMPT_TEMPLATE.
-
-    Returns None when Claude is not configured or the call fails.
+    Returns None when Claude is not configured, the prompt is missing, or the call
+    fails to return valid JSON.
     """
     if _claude_client is None:
         return None
+    if STOCK_PROMPT_TEMPLATE is None:
+        log.warning("Stock prompt template not loaded; cannot call Claude")
+        return None
     try:
-        quote_block = _build_quote_block(quote)
-        prompt = CLAUDE_PROMPT_TEMPLATE.replace("{symbol}", symbol.upper()).replace(
-            "{quote_block}", quote_block
-        )
+        prompt = STOCK_PROMPT_TEMPLATE.replace("{TICKER}", symbol.upper())
         response = _claude_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
-            max_tokens=300,
-            temperature=0.7,
+            model="claude-sonnet-5-5",
+            max_tokens=1500,
             messages=[{"role": "user", "content": prompt}],
         )
         text = "".join(
             block.text for block in response.content if hasattr(block, "text")
         ).strip()
-        return text or None
+        # Strip markdown fences if Claude added them despite the prompt rules
+        if text.startswith("```json"):
+            text = text[7:]
+        if text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+        data = json.loads(text)
+        if not isinstance(data, dict) or "ticker" not in data:
+            log.warning("Claude returned JSON without ticker field: %s", text[:200])
+            return None
+        return data
+    except json.JSONDecodeError as exc:
+        log.warning("Claude returned invalid JSON for %s: %s — text: %s", symbol, exc, text[:300])
+        return None
     except Exception as exc:  # noqa: BLE001
-        log.warning("Claude analysis failed for %s: %s", symbol, exc)
+        log.warning("Claude stock lookup failed for %s: %s", symbol, exc)
         return None
 
 
@@ -426,26 +437,21 @@ def market_summary(symbols: str = "") -> list[MarketRow]:
     return results
 
 
-@app.get("/api/claude/analysis/{symbol}", response_model=ClaudeAnalysisResponse)
-def claude_analysis(symbol: str) -> ClaudeAnalysisResponse:
-    """Get Claude's AI analysis of a stock quote.
+@app.get("/api/claude/stock/{symbol}", response_model=dict[str, Any])
+def claude_stock(symbol: str) -> dict[str, Any]:
+    """Get stock data from Claude via the prompt-file lookup.
 
-    Requires ANTHROPIC_API_KEY in backend/.env.
-    The prompt is defined by CLAUDE_PROMPT_TEMPLATE at the top of this file.
+    Requires ANTHROPIC_API_KEY in backend/.env and a prompt file at
+    backend/app/claude-prompts/stock-price.md with a {TICKER} placeholder.
+    Returns Claude's parsed JSON response directly.
     """
-    quote = get_quote(symbol.upper())
-    analysis = _claude_analysis(symbol.upper(), quote)
-    if analysis is None:
+    data = _claude_stock_data(symbol.upper())
+    if data is None:
         raise HTTPException(
             status_code=503,
-            detail="Claude analysis unavailable. Check ANTHROPIC_API_KEY and prompt template.",
+            detail="Claude stock lookup unavailable. Check ANTHROPIC_API_KEY and claude-prompts/stock-price.md.",
         )
-    return ClaudeAnalysisResponse(
-        symbol=symbol.upper(),
-        quote=quote,
-        analysis=analysis,
-        mock=quote.get("mock", False),
-    )
+    return data
 
 
 @app.get("/api/stocks/{symbol}", response_model=QuoteResponse)

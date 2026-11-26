@@ -1,7 +1,8 @@
 import { Component, inject, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { firstValueFrom } from 'rxjs';
 import { StockService } from '../services/stock.service';
-import { MarketRow } from '../models/stock';
+import { ClaudeStockData } from '../models/stock';
 
 @Component({
   selector: 'app-market-table',
@@ -15,8 +16,8 @@ export class MarketTableComponent implements OnInit {
   /** Symbols configured in backend/config.json (fetched at runtime). */
   readonly symbolList = signal<string[]>([]);
 
-  /** Fetched rows. */
-  readonly rows = signal<MarketRow[]>([]);
+  /** Fetched Claude stock rows. */
+  readonly rows = signal<ClaudeStockData[]>([]);
 
   /** Whether data is being (re)fetched. */
   readonly loading = signal(false);
@@ -26,7 +27,7 @@ export class MarketTableComponent implements OnInit {
 
   ngOnInit() {
     this.loadConfig();
-    setInterval(() => this.loadSummary(), 30_000);
+    setInterval(() => this.loadClaudeData(), 30_000);
   }
 
   /** Fetch the configured symbol list from the backend. */
@@ -34,34 +35,35 @@ export class MarketTableComponent implements OnInit {
     this.stockService.getConfig().subscribe({
       next: (cfg) => {
         this.symbolList.set(cfg.symbols || []);
-        this.loadSummary();
+        this.loadClaudeData();
       },
       error: () => {
         // Fall back to a sensible default if config is unavailable.
         this.symbolList.set(['NVDA']);
-        this.loadSummary();
+        this.loadClaudeData();
       },
     });
   }
 
-  /** Fetch market summary rows for the configured symbols. */
-  loadSummary() {
-    const symbols = this.symbolList().join(',');
-    if (!symbols) {
+  /** Fetch Claude stock data for each configured symbol in parallel. */
+  loadClaudeData() {
+    const symbols = this.symbolList();
+    if (symbols.length === 0) {
       this.loading.set(false);
       return;
     }
     this.loading.set(true);
     this.error.set('');
-    this.stockService.getMarketSummary(symbols).subscribe({
-      next: (rows) => {
-        this.rows.set(rows);
-        this.loading.set(false);
-      },
-      error: () => {
-        this.error.set('Failed to load market summary.');
-        this.loading.set(false);
-      },
+    const requests = symbols.map((s) => firstValueFrom(this.stockService.getClaudeStock(s)));
+    Promise.allSettled(requests).then((results) => {
+      const rows = results
+        .filter((r): r is PromiseFulfilledResult<ClaudeStockData> => r.status === 'fulfilled')
+        .map((r) => r.value);
+      this.rows.set(rows);
+      this.loading.set(false);
+      if (rows.length === 0) {
+        this.error.set('Failed to load Claude stock data.');
+      }
     });
   }
 }
