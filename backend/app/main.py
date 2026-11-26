@@ -287,9 +287,9 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
 
 
 def get_quote(symbol: str) -> dict[str, Any]:
-    quote = _finnhub_quote(symbol)
+    quote = _live_quote(symbol)
     if quote is None:
-        quote = _live_quote(symbol)
+        quote = _finnhub_quote(symbol)
     if quote is None:
         raise HTTPException(
             status_code=503, detail=f"Could not fetch quote for {symbol}"
@@ -332,9 +332,9 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
 
 
 def get_summary(symbol: str) -> dict[str, Any]:
-    row = _finnhub_summary(symbol)
+    row = _live_summary(symbol)
     if row is None:
-        row = _live_summary(symbol)
+        row = _finnhub_summary(symbol)
     if row is None:
         raise HTTPException(
             status_code=503, detail=f"Could not fetch summary for {symbol}"

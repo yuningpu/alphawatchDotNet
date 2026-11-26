@@ -8,6 +8,9 @@ Requires AWS credentials configured (via `aws configure` or env vars).
 
 import boto3
 from botocore.exceptions import ClientError
+from dotenv import load_dotenv
+
+load_dotenv()  # Load AWS_ACCESS_KEY_ID etc. from backend/.env
 
 
 TABLE_NAME = "alpha-watch-stock-cache"

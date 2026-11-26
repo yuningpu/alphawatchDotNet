@@ -2,7 +2,7 @@ import { Component, inject, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { firstValueFrom } from 'rxjs';
 import { StockService } from '../services/stock.service';
-import { ClaudeStockData } from '../models/stock';
+import { MarketRow } from '../models/stock';
 
 @Component({
   selector: 'app-market-table',
@@ -16,8 +16,8 @@ export class MarketTableComponent implements OnInit {
   /** Symbols configured in backend/config.json (fetched at runtime). */
   readonly symbolList = signal<string[]>([]);
 
-  /** Fetched Claude stock rows (web search via AI provider). */
-  readonly rows = signal<ClaudeStockData[]>([]);
+  /** Fetched market rows from Yahoo Finance (via backend /api/market/summary). */
+  readonly rows = signal<MarketRow[]>([]);
 
   /** Whether data is being (re)fetched. */
   readonly loading = signal(false);
@@ -27,7 +27,7 @@ export class MarketTableComponent implements OnInit {
 
   ngOnInit() {
     this.loadConfig();
-    setInterval(() => this.loadClaudeData(), 30_000);
+    setInterval(() => this.loadSummary(), 30_000);
   }
 
   /** Fetch the configured symbol list from the backend. */
@@ -35,18 +35,18 @@ export class MarketTableComponent implements OnInit {
     this.stockService.getConfig().subscribe({
       next: (cfg) => {
         this.symbolList.set(cfg.symbols || []);
-        this.loadClaudeData();
+        this.loadSummary();
       },
       error: () => {
         // Fall back to a sensible default if config is unavailable.
         this.symbolList.set(['NVDA']);
-        this.loadClaudeData();
+        this.loadSummary();
       },
     });
   }
 
-  /** Fetch Claude stock data for each configured symbol in parallel. */
-  loadClaudeData() {
+  /** Fetch real market data from Yahoo Finance for all configured symbols. */
+  loadSummary() {
     const symbols = this.symbolList();
     if (symbols.length === 0) {
       this.loading.set(false);
@@ -54,16 +54,17 @@ export class MarketTableComponent implements OnInit {
     }
     this.loading.set(true);
     this.error.set('');
-    const requests = symbols.map((s) => firstValueFrom(this.stockService.getClaudeStock(s)));
-    Promise.allSettled(requests).then((results) => {
-      const rows = results
-        .filter((r): r is PromiseFulfilledResult<ClaudeStockData> => r.status === 'fulfilled')
-        .map((r) => r.value);
-      this.rows.set(rows);
-      this.loading.set(false);
-      if (rows.length === 0) {
-        this.error.set('Failed to load stock data from Claude.');
-      }
-    });
+    firstValueFrom(this.stockService.getMarketSummary(symbols.join(',')))
+      .then((rows) => {
+        this.rows.set(rows);
+        this.loading.set(false);
+        if (rows.length === 0) {
+          this.error.set('No market data available from Yahoo Finance.');
+        }
+      })
+      .catch(() => {
+        this.error.set('Failed to load market data from Yahoo Finance.');
+        this.loading.set(false);
+      });
   }
 }
