@@ -46,10 +46,10 @@ export class StockService {
     return this.http.get<{ symbols: string[] }>(`${API_BASE}/config`);
   }
 
-  /** Stock data from Claude (per claude-prompts/stock-price.md lookup). */
+  /** Stock data from the configured AI provider (DynamoDB-cached). */
   getClaudeStock(symbol: string): Observable<ClaudeStockData> {
     return this.http.get<ClaudeStockData>(
-      `${API_BASE}/claude/stock/${encodeURIComponent(symbol)}`
+      `${API_BASE}/ai/stock/${encodeURIComponent(symbol)}`
     );
   }
 

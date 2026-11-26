@@ -15,10 +15,13 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import boto3
 import requests
+from botocore.exceptions import ClientError
 from dotenv import dotenv_values, load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -94,6 +97,68 @@ if CHATGPT_API_KEY:
     except Exception as exc:  # noqa: BLE001
         log.warning("Could not initialize OpenAI client: %s", exc)
         _openai_client = None
+
+# ---------------------------------------------------------------------------
+# DynamoDB cache for AI stock lookups (cache-aside pattern)
+# ---------------------------------------------------------------------------
+
+DYNAMODB_TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "alpha-watch-stock-cache")
+CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "3600"))
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+
+
+class StockCache:
+    """DynamoDB-backed cache for AI stock lookups.
+
+    Stores the full AI provider response per symbol with a timestamp.
+    On lookup, returns cached data only if it is newer than CACHE_TTL_SECONDS.
+    """
+
+    def __init__(self):
+        self.table_name = DYNAMODB_TABLE_NAME
+        self.ttl_seconds = CACHE_TTL_SECONDS
+        self.region = AWS_REGION
+        self._table = None
+
+    @property
+    def table(self):
+        if self._table is None:
+            self._table = boto3.resource("dynamodb", region_name=self.region).Table(
+                self.table_name
+            )
+        return self._table
+
+    def get(self, symbol: str) -> dict[str, Any] | None:
+        try:
+            resp = self.table.get_item(Key={"symbol": symbol.upper()})
+            item = resp.get("Item")
+            if not item:
+                return None
+            cached_at = item.get("cached_at")
+            if not cached_at:
+                return None
+            cached_time = datetime.fromisoformat(cached_at)
+            if datetime.now(timezone.utc) - cached_time > timedelta(
+                seconds=self.ttl_seconds
+            ):
+                return None
+            return item.get("data")
+        except ClientError as exc:
+            log.warning("Cache get failed for %s: %s", symbol, exc)
+            return None
+
+    def put(self, symbol: str, data: dict[str, Any]):
+        try:
+            self.table.put_item(
+                Item={
+                    "symbol": symbol.upper(),
+                    "data": data,
+                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        except ClientError as exc:
+            log.warning("Cache put failed for %s: %s", symbol, exc)
+
 
 # ---------------------------------------------------------------------------
 # Claude prompt files (editable .md files the user maintains)
@@ -406,12 +471,28 @@ def _chatgpt_stock_data(symbol: str) -> dict[str, Any] | None:
 
 
 def _ai_stock_data(symbol: str) -> dict[str, Any] | None:
-    """Route to the configured AI provider (claude, gemini, or chatgpt)."""
+    """Route to the configured AI provider with DynamoDB cache-aside.
+
+    Checks the DynamoDB cache first. If a cached record exists and is newer
+    than CACHE_TTL_SECONDS, returns it without calling the AI provider.
+    Otherwise calls the provider and stores the result in the cache.
+    """
+    cache = StockCache()
+    cached = cache.get(symbol)
+    if cached is not None:
+        log.info("Cache hit for %s (DynamoDB)", symbol)
+        return cached
+
     if AI_PROVIDER == "gemini":
-        return _gemini_stock_data(symbol)
-    if AI_PROVIDER == "chatgpt":
-        return _chatgpt_stock_data(symbol)
-    return _claude_stock_data(symbol)
+        data = _gemini_stock_data(symbol)
+    elif AI_PROVIDER == "chatgpt":
+        data = _chatgpt_stock_data(symbol)
+    else:
+        data = _claude_stock_data(symbol)
+
+    if data is not None:
+        cache.put(symbol, data)
+    return data
 
 
 # ---------------------------------------------------------------------------
