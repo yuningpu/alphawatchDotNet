@@ -15,8 +15,16 @@ export class MarketTableComponent implements OnInit {
   /** Symbols shown in the summary table. */
   readonly symbols = 'NVDA,PLTR,AMD';
 
+  /** Parsed symbol list for rendering placeholder rows while loading. */
+  readonly symbolList = this.symbols.split(',').map((s) => s.trim());
+
+  /** Fetched rows. */
   readonly rows = signal<MarketRow[]>([]);
+
+  /** Whether the initial fetch is in flight. */
   readonly loading = signal(false);
+
+  /** Error message if the fetch fails entirely. */
   readonly error = signal('');
 
   ngOnInit() {

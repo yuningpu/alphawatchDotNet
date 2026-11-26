@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import requests
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -29,35 +31,73 @@ APP_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = APP_DIR.parent
 DATA_FILE = BACKEND_DIR / "watchlist.json"
 
+# Load environment variables from backend/.env (never committed to git)
+load_dotenv(BACKEND_DIR / ".env")
+FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
+
 # ---------------------------------------------------------------------------
-# Mock quote generator - used only when yfinance is unavailable (offline,
-# rate-limited, etc). Keeps the UI usable end-to-end without network access.
+# Finnhub live quotes (preferred when FINNHUB_API_KEY is set)
 # ---------------------------------------------------------------------------
 
-_MOCK_BASE = {
-    "AAPL": 187.50, "MSFT": 378.90, "GOOGL": 141.20, "AMZN": 178.35,
-    "NVDA": 875.40, "TSLA": 248.75, "META": 505.60, "JPM": 198.20,
-    "V": 276.40, "JNJ": 156.80, "WMT": 67.25, "XOM": 118.90,
-    "PLTR": 78.50, "AMD": 162.30,
-}
+def _finnhub_quote(symbol: str) -> dict[str, Any] | None:
+    """Fetch a quote from Finnhub. Returns None when key missing or request fails."""
+    if not FINNHUB_API_KEY:
+        return None
+    try:
+        resp = requests.get(
+            "https://finnhub.io/api/v1/quote",
+            params={"symbol": symbol.upper(), "token": FINNHUB_API_KEY},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        current = float(data.get("c") or 0.0)
+        if not current:
+            return None
+        return {
+            "symbol": symbol.upper(),
+            "price": round(current, 2),
+            "change": round(float(data.get("d") or 0.0), 2),
+            "changePercent": round(float(data.get("dp") or 0.0), 2),
+            "currency": "USD",
+            "exchange": "FINNHUB",
+            "name": symbol.upper(),
+            "mock": False,
+            "timestamp": int(data.get("t") or time.time()),
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Finnhub quote failed for %s: %s", symbol, exc)
+        return None
 
 
-def _mock_quote(symbol: str) -> dict[str, Any]:
-    base = _MOCK_BASE.get(symbol.upper(), 100.0)
-    # Deterministic wobble so repeated calls look like a market, not noise.
-    seed = sum(ord(c) for c in symbol) + int(time.time() // 60)
-    price = base * (1 + ((seed % 70) - 35) / 1000.0)
-    return {
-        "symbol": symbol.upper(),
-        "price": round(price, 2),
-        "change": round(price - base, 2),
-        "changePercent": round((price - base) / base * 100, 2),
-        "currency": "USD",
-        "exchange": "MOCK",
-        "name": f"Mock {symbol.upper()} Corp",
-        "mock": True,
-        "timestamp": int(time.time()),
-    }
+def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
+    """Finnhub summary: previous close vs current price. Returns None on failure."""
+    if not FINNHUB_API_KEY:
+        return None
+    try:
+        resp = requests.get(
+            "https://finnhub.io/api/v1/quote",
+            params={"symbol": symbol.upper(), "token": FINNHUB_API_KEY},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        current = float(data.get("c") or 0.0)
+        prev_close = float(data.get("pc") or 0.0)
+        if not current or not prev_close:
+            return None
+        change = current - prev_close
+        return {
+            "symbol": symbol.upper(),
+            "close": round(prev_close, 2),
+            "current": round(current, 2),
+            "change": round(change, 2),
+            "changePercent": round(change / prev_close * 100, 2),
+            "mock": False,
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Finnhub summary failed for %s: %s", symbol, exc)
+        return None
 
 
 def _live_quote(symbol: str) -> dict[str, Any] | None:
@@ -88,32 +128,19 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
 
 
 def get_quote(symbol: str) -> dict[str, Any]:
-    quote = _live_quote(symbol)
+    quote = _finnhub_quote(symbol)
     if quote is None:
-        quote = _mock_quote(symbol)
+        quote = _live_quote(symbol)
+    if quote is None:
+        raise HTTPException(
+            status_code=503, detail=f"Could not fetch quote for {symbol}"
+        )
     return quote
 
 
 # ---------------------------------------------------------------------------
 # Market summary: today's close vs current (after-hours) price
 # ---------------------------------------------------------------------------
-
-def _mock_summary(symbol: str) -> dict[str, Any]:
-    base = _MOCK_BASE.get(symbol.upper(), 100.0)
-    # Deterministic after-hours drift so repeats look stable per symbol.
-    seed = sum(ord(c) for c in symbol.upper())
-    drift = ((seed % 61) - 30) / 500.0  # about -6% .. +6%
-    current = base * (1 + drift)
-    change = current - base
-    return {
-        "symbol": symbol.upper(),
-        "close": round(base, 2),
-        "current": round(current, 2),
-        "change": round(change, 2),
-        "changePercent": round(change / base * 100, 2) if base else 0.0,
-        "mock": True,
-    }
-
 
 def _live_summary(symbol: str) -> dict[str, Any] | None:
     """Fetch today's close + current price via yfinance. Returns None when unavailable."""
@@ -145,9 +172,13 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
 
 
 def get_summary(symbol: str) -> dict[str, Any]:
-    row = _live_summary(symbol)
+    row = _finnhub_summary(symbol)
     if row is None:
-        row = _mock_summary(symbol)
+        row = _live_summary(symbol)
+    if row is None:
+        raise HTTPException(
+            status_code=503, detail=f"Could not fetch summary for {symbol}"
+        )
     return row
 
 
@@ -243,7 +274,11 @@ def health() -> dict[str, Any]:
 def list_watchlist() -> list[WatchlistItem]:
     items: list[WatchlistItem] = []
     for symbol in watchlist:
-        items.append(WatchlistItem(symbol=symbol, quote=get_quote(symbol)))
+        try:
+            items.append(WatchlistItem(symbol=symbol, quote=get_quote(symbol)))
+        except HTTPException:
+            log.warning("Skipping watchlist symbol %s - quote unavailable", symbol)
+            continue
     return items
 
 
@@ -270,7 +305,14 @@ def remove_from_watchlist(symbol: str) -> dict[str, str]:
 @app.get("/api/market/summary", response_model=list[MarketRow])
 def market_summary(symbols: str = "NVDA,PLTR,AMD") -> list[MarketRow]:
     syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
-    return [MarketRow(**get_summary(s)) for s in syms]
+    results: list[MarketRow] = []
+    for s in syms:
+        try:
+            results.append(MarketRow(**get_summary(s)))
+        except HTTPException:
+            log.warning("Skipping symbol %s - market data unavailable", s)
+            continue
+    return results
 
 
 @app.get("/api/stocks/{symbol}", response_model=QuoteResponse)
