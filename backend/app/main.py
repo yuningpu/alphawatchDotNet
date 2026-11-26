@@ -264,20 +264,27 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
     try:
         import yfinance as yf  # local import so install is optional
         ticker = yf.Ticker(symbol)
-        info = ticker.fast_info
-        price = float(info.get("last_price") or info.get("lastPrice") or 0.0)
+        fi = ticker.fast_info
+        info = ticker.info
+        # Prefer post-market price (after-hours), fall back to last_price
+        price = float(
+            info.get("postMarketPrice")
+            or fi.get("last_price")
+            or fi.get("lastPrice")
+            or 0.0
+        )
         if not price:
             return None
-        prev = float(info.get("previous_close") or price)
+        prev = float(info.get("previous_close") or fi.get("previous_close") or price)
         change = price - prev
         return {
             "symbol": symbol.upper(),
             "price": round(price, 2),
             "change": round(change, 2),
             "changePercent": round(change / prev * 100, 2) if prev else 0.0,
-            "currency": str(info.get("currency", "USD")),
-            "exchange": str(info.get("exchange", "N/A")),
-            "name": str(ticker.info.get("shortName", symbol.upper())),
+            "currency": str(info.get("currency") or fi.get("currency") or "USD"),
+            "exchange": str(info.get("exchange") or fi.get("exchange") or "N/A"),
+            "name": str(info.get("shortName") or symbol.upper()),
             "mock": False,
             "timestamp": int(time.time()),
         }
@@ -307,7 +314,13 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
         import yfinance as yf  # local import so install is optional
         ticker = yf.Ticker(symbol)
         fi = ticker.fast_info
-        current = float(fi.get("last_price") or fi.get("lastPrice") or 0.0)
+        info = ticker.info
+        current = float(
+            info.get("postMarketPrice")
+            or fi.get("last_price")
+            or fi.get("lastPrice")
+            or 0.0
+        )  # current / after-hours price
         if not current:
             return None
         # Today's regular-session close from today's history.
