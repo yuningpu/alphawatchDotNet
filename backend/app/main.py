@@ -260,11 +260,17 @@ def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
 
 
 def _live_quote(symbol: str) -> dict[str, Any] | None:
-    """Fetch a live quote via yfinance. Returns None when unavailable.
+    """Fetch a live quote via yfinance with DynamoDB cache-aside.
 
     Checks DynamoDB cache first; if a cached (non-expired) record exists,
-    returns it without calling yfinance. Otherwise fetches from yfinance
-    and stores the result in the cache.
+    returns it without calling yfinance. Otherwise fetches from Yahoo Finance
+    (preferred — it provides after-hours prices via postMarketPrice) and falls
+    back to Finnhub if Yahoo Finance is rate-limited.
+
+    Yahoo Finance is not an official API and rate-limits aggressively
+    (IP-based 429). We make only one attempt per symbol — no retry loop — to
+    avoid extending the block. Results are cached in DynamoDB for
+    CACHE_TTL_SECONDS (default 1 hour).
     """
     cache = StockCache()
     cached = cache.get(symbol)
@@ -272,6 +278,7 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
         log.info("Cache hit for %s (DynamoDB)", symbol)
         return cached
 
+    # Yahoo Finance first — it provides after-hours prices via postMarketPrice.
     try:
         import yfinance as yf  # local import so install is optional
         ticker = yf.Ticker(symbol)
@@ -285,7 +292,7 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
             or 0.0
         )
         if not price:
-            return None
+            raise ValueError("No price data from yfinance")
         prev = float(info.get("previous_close") or fi.get("previous_close") or price)
         change = price - prev
         data = {
@@ -301,9 +308,17 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
         }
         cache.put(symbol, data)
         return data
-    except Exception as exc:  # noqa: BLE001 - we fall back to mock
+    except Exception as exc:  # noqa: BLE001
         log.warning("yfinance failed for %s: %s", symbol, exc)
-        return None
+        # Fall back to Finnhub (no after-hours, but reliable close price).
+        try:
+            quote = _finnhub_quote(symbol)
+            if quote is not None:
+                cache.put(symbol, quote)
+            return quote
+        except Exception as exc2:  # noqa: BLE001
+            log.warning("Finnhub quote also failed for %s: %s", symbol, exc2)
+            return None
 
 
 def get_quote(symbol: str) -> dict[str, Any]:
@@ -325,8 +340,14 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
     """Fetch today's close + current price via yfinance. Returns None when unavailable.
 
     Checks DynamoDB cache first; if a cached (non-expired) record exists,
-    returns it without calling yfinance. Otherwise fetches from yfinance
-    and stores the result in the cache.
+    returns it without calling yfinance. Otherwise fetches from Yahoo Finance
+    (preferred — it provides after-hours prices via postMarketPrice) and falls
+    back to Finnhub if Yahoo Finance is rate-limited.
+
+    Yahoo Finance is not an official API and rate-limits aggressively
+    (IP-based 429). We make only one attempt per symbol — no retry loop — to
+    avoid extending the block. Results are cached in DynamoDB for
+    CACHE_TTL_SECONDS (default 1 hour).
     """
     cache = StockCache()
     cached = cache.get(symbol)
@@ -334,6 +355,7 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
         log.info("Cache hit for %s (DynamoDB)", symbol)
         return cached
 
+    # Yahoo Finance first — it provides after-hours prices via postMarketPrice.
     try:
         import yfinance as yf  # local import so install is optional
         ticker = yf.Ticker(symbol)
@@ -346,29 +368,52 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
             or 0.0
         )  # current / after-hours price
         if not current:
-            return None
+            current = None
         # Today's regular-session close from today's history.
+        close = None
         try:
             hist = ticker.history(period="1d")
-            close = float(hist["Close"].iloc[-1]) if not hist.empty else float(fi.get("previous_close") or current)
+            close = float(hist["Close"].iloc[-1]) if not hist.empty else None
         except Exception:
-            close = float(fi.get("previous_close") or current)
-        prev_close = float(fi.get("previous_close") or close)
-        change = current - close
+            close = None
+        prev_close = float(fi.get("previous_close") or 0.0) or None
+
+        # If we have no usable price data at all from Yahoo Finance,
+        # fall back to Finnhub (which lacks after-hours but has close).
+        if current is None and close is None:
+            quote = _finnhub_summary(symbol)
+            if quote is not None:
+                cache.put(symbol, quote)
+            return quote
+
+        # Build the result from whatever we have.
+        close_val = float(close) if close else float(prev_close or current)
+        prev_close_val = float(prev_close) if prev_close else float(close)
+        if current is None:
+            current = close_val
+        change = current - close_val
         data = {
             "symbol": symbol.upper(),
-            "close": round(close, 2),       # today's close
-            "previous_close": round(prev_close, 2),
-            "current_price": round(current, 2),   # current / after-hours price
+            "close": round(close_val, 2),
+            "previous_close": round(prev_close_val, 2),
+            "current_price": round(current, 2),
             "change": round(change, 2),
-            "changePercent": round(change / prev_close * 100, 2) if prev_close else 0.0,
+            "changePercent": round(change / prev_close_val * 100, 2) if prev_close_val else 0.0,
             "mock": False,
         }
         cache.put(symbol, data)
         return data
     except Exception as exc:  # noqa: BLE001
         log.warning("yfinance summary failed for %s: %s", symbol, exc)
-        return None
+        # Last resort: Finnhub (no after-hours, but reliable close price).
+        try:
+            quote = _finnhub_summary(symbol)
+            if quote is not None:
+                cache.put(symbol, quote)
+            return quote
+        except Exception as exc2:  # noqa: BLE001
+            log.warning("Finnhub summary also failed for %s: %s", symbol, exc2)
+            return None
 
 
 def get_summary(symbol: str) -> dict[str, Any]:
