@@ -260,7 +260,18 @@ def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
 
 
 def _live_quote(symbol: str) -> dict[str, Any] | None:
-    """Fetch a live quote via yfinance. Returns None when unavailable."""
+    """Fetch a live quote via yfinance. Returns None when unavailable.
+
+    Checks DynamoDB cache first; if a cached (non-expired) record exists,
+    returns it without calling yfinance. Otherwise fetches from yfinance
+    and stores the result in the cache.
+    """
+    cache = StockCache()
+    cached = cache.get(symbol)
+    if cached is not None:
+        log.info("Cache hit for %s (DynamoDB)", symbol)
+        return cached
+
     try:
         import yfinance as yf  # local import so install is optional
         ticker = yf.Ticker(symbol)
@@ -277,7 +288,7 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
             return None
         prev = float(info.get("previous_close") or fi.get("previous_close") or price)
         change = price - prev
-        return {
+        data = {
             "symbol": symbol.upper(),
             "price": round(price, 2),
             "change": round(change, 2),
@@ -288,6 +299,8 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
             "mock": False,
             "timestamp": int(time.time()),
         }
+        cache.put(symbol, data)
+        return data
     except Exception as exc:  # noqa: BLE001 - we fall back to mock
         log.warning("yfinance failed for %s: %s", symbol, exc)
         return None
@@ -309,7 +322,18 @@ def get_quote(symbol: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _live_summary(symbol: str) -> dict[str, Any] | None:
-    """Fetch today's close + current price via yfinance. Returns None when unavailable."""
+    """Fetch today's close + current price via yfinance. Returns None when unavailable.
+
+    Checks DynamoDB cache first; if a cached (non-expired) record exists,
+    returns it without calling yfinance. Otherwise fetches from yfinance
+    and stores the result in the cache.
+    """
+    cache = StockCache()
+    cached = cache.get(symbol)
+    if cached is not None:
+        log.info("Cache hit for %s (DynamoDB)", symbol)
+        return cached
+
     try:
         import yfinance as yf  # local import so install is optional
         ticker = yf.Ticker(symbol)
@@ -331,14 +355,17 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
             close = float(fi.get("previous_close") or current)
         prev_close = float(fi.get("previous_close") or close)
         change = current - close
-        return {
+        data = {
             "symbol": symbol.upper(),
             "close": round(close, 2),       # today's close
             "previous_close": round(prev_close, 2),
+            "current_price": round(current, 2),   # current / after-hours price
             "change": round(change, 2),
             "changePercent": round(change / prev_close * 100, 2) if prev_close else 0.0,
             "mock": False,
         }
+        cache.put(symbol, data)
+        return data
     except Exception as exc:  # noqa: BLE001
         log.warning("yfinance summary failed for %s: %s", symbol, exc)
         return None
