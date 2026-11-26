@@ -297,7 +297,8 @@ def _claude_stock_data(symbol: str) -> dict[str, Any] | None:
         prompt = STOCK_PROMPT_TEMPLATE.replace("{TICKER}", symbol.upper())
         response = _claude_client.messages.create(
             model="claude-sonnet-5-5",
-            max_tokens=1500,
+            max_tokens=8192,
+            tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
             messages=[{"role": "user", "content": prompt}],
         )
         text = "".join(

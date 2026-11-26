@@ -8,9 +8,11 @@
     <thead>
       <tr>
         <th>Symbol</th>
+        <th>Company</th>
         <th>Close (Today)</th>
-        <th>Current Price</th>
+        <th>Current / After Hours</th>
         <th>Change</th>
+        <th>Session</th>
       </tr>
     </thead>
     <tbody>
@@ -18,26 +20,54 @@
         @for (sym of symbolList(); track sym) {
           <tr class="loading-row">
             <td class="symbol">{{ sym }}</td>
-            <td colspan="3">
+            <td colspan="5">
               <div class="spinner"></div>
-              <span>Loading from Finnhub…</span>
+              <span>Loading real data from Claude…</span>
             </td>
           </tr>
         }
       } @else if (rows().length === 0) {
         <tr>
-          <td colspan="4" class="empty">No market data available from Finnhub.</td>
+          <td colspan="6" class="empty">No stock data available from Claude.</td>
         </tr>
       } @else {
-        @for (row of rows(); track row.symbol) {
+        @for (row of rows(); track row.ticker) {
           <tr>
-            <td class="symbol">{{ row.symbol }}</td>
-            <td class="close">{{ row.close | currency: 'USD' }}</td>
-            <td class="current">{{ row.current_price | currency: 'USD' }}</td>
+            <td class="symbol">{{ row.ticker }}</td>
+            <td class="company">{{ row.company_name || '—' }}</td>
+            <td class="close">{{ row.regular_session?.close | currency: row.currency ?? 'USD' }}</td>
+            <td class="current">{{ row.current_price | currency: row.currency ?? 'USD' }}</td>
             <td class="change"
-                [class.positive]="row.change >= 0"
-                [class.negative]="row.change < 0">
-              {{ row.change | number: '1.2-2' }} ({{ row.changePercent | number: '1.2-2' }}%)
+                [class.positive]="(row.current_change ?? 0) >= 0"
+                [class.negative]="(row.current_change ?? 0) < 0">
+              {{ row.current_change | number: '1.2-2' }} ({{ row.current_change_pct | number: '1.2-2' }}%)
+            </td>
+            <td class="session">{{ row.market_session }}</td>
+          </tr>
+          <tr class="detail-row">
+            <td colspan="6">
+              <div class="detail">
+                <span class="label">After Hours:</span>
+                @if (row.extended_hours?.price != null) {
+                  <span class="value">{{ (row.extended_hours?.price ?? 0) | currency: row.currency ?? 'USD' }}</span>
+                }
+                @if (row.extended_hours?.change_from_close != null) {
+                  <span class="change"
+                    [class.positive]="(row.extended_hours.change_from_close ?? 0) >= 0"
+                    [class.negative]="(row.extended_hours.change_from_close ?? 0) < 0">
+                    {{ (row.extended_hours?.change_from_close ?? 0) | number: '1.2-2' }} ({{ (row.extended_hours?.change_from_close_pct ?? 0) | number: '1.2-2' }}%)
+                  </span>
+                }
+                @if (row.as_of) {
+                  <span class="muted">• {{ row.as_of }}</span>
+                }
+                @if (row.fundamentals?.pe_ratio_ttm != null) {
+                  <span class="muted small">• P/E {{ row.fundamentals.pe_ratio_ttm }}</span>
+                }
+                @if (row.fundamentals?.market_cap != null) {
+                  <span class="muted small">• Mkt Cap {{ (row.fundamentals.market_cap ?? 0) | number }}</span>
+                }
+              </div>
             </td>
           </tr>
         }
