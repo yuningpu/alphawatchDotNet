@@ -67,6 +67,21 @@ if ANTHROPIC_API_KEY:
         log.warning("Could not initialize Anthropic client: %s", exc)
         _claude_client = None
 
+# Gemini client (initialized whenever an API key is present)
+GEMINI_API_KEY = _get_secret("GEMINI_API_KEY")
+AI_PROVIDER = _get_secret("AI_PROVIDER") or "claude"
+
+_gemini_model = None
+if GEMINI_API_KEY:
+    try:
+        import google.generativeai as genai
+
+        genai.configure(api_key=GEMINI_API_KEY)
+        _gemini_model = genai.GenerativeModel("gemini-flash-latest")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not initialize Gemini client: %s", exc)
+        _gemini_model = None
+
 # ---------------------------------------------------------------------------
 # Claude prompt files (editable .md files the user maintains)
 # ---------------------------------------------------------------------------
@@ -297,6 +312,53 @@ def _claude_stock_data(symbol: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
+# Gemini stock data lookup
+# ---------------------------------------------------------------------------
+
+
+def _gemini_stock_data(symbol: str) -> dict[str, Any] | None:
+    """Ask Gemini to look up stock data using the same prompt template format.
+
+    Returns None when Gemini is not configured, or the call fails to return valid JSON.
+    """
+    if _gemini_model is None:
+        return None
+    if STOCK_PROMPT_TEMPLATE is None:
+        log.warning("Stock prompt template not loaded; cannot call Gemini")
+        return None
+    try:
+        prompt = STOCK_PROMPT_TEMPLATE.replace("{TICKER}", symbol.upper())
+        response = _gemini_model.generate_content(prompt)
+        text = response.text.strip()
+        # Strip markdown fences if Gemini added them despite the prompt rules
+        if text.startswith("```json"):
+            text = text[7:]
+        if text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+        data = json.loads(text)
+        if not isinstance(data, dict) or "ticker" not in data:
+            log.warning("Gemini returned JSON without ticker field: %s", text[:200])
+            return None
+        return data
+    except json.JSONDecodeError as exc:
+        log.warning("Gemini returned invalid JSON for %s: %s — text: %s", symbol, exc, text[:300])
+        return None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Gemini stock lookup failed for %s: %s", symbol, exc)
+        return None
+
+
+def _ai_stock_data(symbol: str) -> dict[str, Any] | None:
+    """Route to the configured AI provider (claude or gemini)."""
+    if AI_PROVIDER == "gemini":
+        return _gemini_stock_data(symbol)
+    return _claude_stock_data(symbol)
+
+
+# ---------------------------------------------------------------------------
 # Watchlist persistence (JSON file, survives restarts)
 # ---------------------------------------------------------------------------
 
@@ -452,6 +514,47 @@ def claude_stock(symbol: str) -> dict[str, Any]:
             detail="Claude stock lookup unavailable. Check ANTHROPIC_API_KEY and claude-prompts/stock-price.md.",
         )
     return data
+
+
+@app.get("/api/gemini/stock/{symbol}", response_model=dict[str, Any])
+def gemini_stock(symbol: str) -> dict[str, Any]:
+    """Get stock data from Gemini using the same prompt file format.
+
+    Requires GEMINI_API_KEY in backend/.env.
+    """
+    data = _gemini_stock_data(symbol.upper())
+    if data is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini stock lookup unavailable. Check GEMINI_API_KEY and prompt file.",
+        )
+    return data
+
+
+@app.get("/api/ai/stock/{symbol}", response_model=dict[str, Any])
+def ai_stock(symbol: str) -> dict[str, Any]:
+    """Get stock data from whichever AI provider is configured via AI_PROVIDER.
+
+    AI_PROVIDER=claude (default) or AI_PROVIDER=gemini.
+    Switch by editing AI_PROVIDER in backend/.env and restarting the server.
+    """
+    data = _ai_stock_data(symbol.upper())
+    if data is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"AI stock lookup unavailable for provider '{AI_PROVIDER}'. Check API key and prompt file.",
+        )
+    return data
+
+
+@app.get("/api/ai/provider")
+def ai_provider_info() -> dict[str, Any]:
+    """Report which AI provider is currently configured."""
+    return {
+        "provider": AI_PROVIDER,
+        "claude_configured": _claude_client is not None,
+        "gemini_configured": _gemini_model is not None,
+    }
 
 
 @app.get("/api/stocks/{symbol}", response_model=QuoteResponse)
