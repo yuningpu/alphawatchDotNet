@@ -260,12 +260,11 @@ def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
 
 
 def _live_quote(symbol: str) -> dict[str, Any] | None:
-    """Fetch a live quote via yfinance with DynamoDB cache-aside.
+    """Fetch a live quote via Yahoo Finance chart API with DynamoDB cache-aside.
 
-    Checks DynamoDB cache first; if a cached (non-expired) record exists,
-    returns it without calling yfinance. Otherwise fetches from Yahoo Finance
-    (preferred — it provides after-hours prices via postMarketPrice) and falls
-    back to Finnhub if Yahoo Finance is rate-limited.
+    Uses the public chart endpoint (works even when yfinance's quoteSummary is
+    rate-limited). Returns current price (postMarketPrice if available, else
+    regularMarketPrice).
 
     Yahoo Finance is not an official API and rate-limits aggressively
     (IP-based 429). We make only one attempt per symbol — no retry loop — to
@@ -278,38 +277,35 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
         log.info("Cache hit for %s (DynamoDB)", symbol)
         return cached
 
-    # Yahoo Finance first — it provides after-hours prices via postMarketPrice.
     try:
-        import yfinance as yf  # local import so install is optional
-        ticker = yf.Ticker(symbol)
-        fi = ticker.fast_info
-        info = ticker.info
-        # Prefer post-market price (after-hours), fall back to last_price
-        price = float(
-            info.get("postMarketPrice")
-            or fi.get("last_price")
-            or fi.get("lastPrice")
-            or 0.0
-        )
+        import requests
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol.upper()}?range=1d&interval=1d"
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if resp.status_code != 200:
+            raise ValueError(f"Yahoo chart returned HTTP {resp.status_code}")
+        data = resp.json()
+        result = data["chart"]["result"][0]
+        meta = result["meta"]
+        price = float(meta.get("postMarketPrice") or meta.get("regularMarketPrice") or 0.0)
         if not price:
-            raise ValueError("No price data from yfinance")
-        prev = float(info.get("previous_close") or fi.get("previous_close") or price)
-        change = price - prev
-        data = {
+            return None
+        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
+        change = price - prev_close
+        data_out = {
             "symbol": symbol.upper(),
             "price": round(price, 2),
             "change": round(change, 2),
-            "changePercent": round(change / prev * 100, 2) if prev else 0.0,
-            "currency": str(info.get("currency") or fi.get("currency") or "USD"),
-            "exchange": str(info.get("exchange") or fi.get("exchange") or "N/A"),
-            "name": str(info.get("shortName") or symbol.upper()),
+            "changePercent": round(change / prev_close * 100, 2) if prev_close else 0.0,
+            "currency": str(meta.get("currency") or "USD"),
+            "exchange": str(meta.get("exchangeName") or "N/A"),
+            "name": str(meta.get("shortName") or symbol.upper()),
             "mock": False,
             "timestamp": int(time.time()),
         }
-        cache.put(symbol, data)
-        return data
+        cache.put(symbol, data_out)
+        return data_out
     except Exception as exc:  # noqa: BLE001
-        log.warning("yfinance failed for %s: %s", symbol, exc)
+        log.warning("Yahoo Finance chart failed for %s: %s", symbol, exc)
         # Fall back to Finnhub (no after-hours, but reliable close price).
         try:
             quote = _finnhub_quote(symbol)
@@ -355,31 +351,30 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
         log.info("Cache hit for %s (DynamoDB)", symbol)
         return cached
 
-    # Yahoo Finance first — it provides after-hours prices via postMarketPrice.
+    # Yahoo Finance first — uses the chart API (works when quoteSummary is rate-limited).
     try:
-        import yfinance as yf  # local import so install is optional
-        ticker = yf.Ticker(symbol)
-        fi = ticker.fast_info
-        info = ticker.info
-        current = float(
-            info.get("postMarketPrice")
-            or fi.get("last_price")
-            or fi.get("lastPrice")
-            or 0.0
-        )  # current / after-hours price
+        import requests
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol.upper()}?range=1d&interval=1d"
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if resp.status_code != 200:
+            raise ValueError(f"Yahoo chart returned HTTP {resp.status_code}")
+        chart = resp.json()["chart"]["result"][0]
+        meta = chart["meta"]
+        current = float(meta.get("postMarketPrice") or meta.get("regularMarketPrice") or 0.0)
         if not current:
             current = None
-        # Today's regular-session close from today's history.
-        close = None
+        # Regular session close from today's candles.
         try:
-            hist = ticker.history(period="1d")
-            close = float(hist["Close"].iloc[-1]) if not hist.empty else None
+            closes = chart["indicators"]["quote"][0]["close"]
+            close = float(closes[-1]) if closes and closes[-1] is not None else None
         except Exception:
             close = None
-        prev_close = float(fi.get("previous_close") or 0.0) or None
+        if close is None:
+            close = float(meta.get("chartPreviousClose") or meta.get("regularMarketPrice") or 0.0)
+        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or close or 0.0)
 
         # If we have no usable price data at all from Yahoo Finance,
-        # fall back to Finnhub (which lacks after-hours but has close).
+        # fall back to Finnhub.
         if current is None and close is None:
             quote = _finnhub_summary(symbol)
             if quote is not None:
@@ -387,24 +382,22 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
             return quote
 
         # Build the result from whatever we have.
-        close_val = float(close) if close else float(prev_close or current)
-        prev_close_val = float(prev_close) if prev_close else float(close)
         if current is None:
-            current = close_val
-        change = current - close_val
+            current = close
+        change = current - close
         data = {
             "symbol": symbol.upper(),
-            "close": round(close_val, 2),
-            "previous_close": round(prev_close_val, 2),
+            "close": round(close, 2),
+            "previous_close": round(prev_close, 2),
             "current_price": round(current, 2),
             "change": round(change, 2),
-            "changePercent": round(change / prev_close_val * 100, 2) if prev_close_val else 0.0,
+            "changePercent": round(change / prev_close * 100, 2) if prev_close else 0.0,
             "mock": False,
         }
         cache.put(symbol, data)
         return data
     except Exception as exc:  # noqa: BLE001
-        log.warning("yfinance summary failed for %s: %s", symbol, exc)
+        log.warning("Yahoo Finance summary failed for %s: %s", symbol, exc)
         # Last resort: Finnhub (no after-hours, but reliable close price).
         try:
             quote = _finnhub_summary(symbol)
