@@ -82,6 +82,19 @@ if GEMINI_API_KEY:
         log.warning("Could not initialize Gemini client: %s", exc)
         _gemini_model = None
 
+# OpenAI / ChatGPT client (initialized whenever an API key is present)
+CHATGPT_API_KEY = _get_secret("CHATGPT_API_KEY")
+
+_openai_client = None
+if CHATGPT_API_KEY:
+    try:
+        from openai import OpenAI
+
+        _openai_client = OpenAI(api_key=CHATGPT_API_KEY)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not initialize OpenAI client: %s", exc)
+        _openai_client = None
+
 # ---------------------------------------------------------------------------
 # Claude prompt files (editable .md files the user maintains)
 # ---------------------------------------------------------------------------
@@ -351,10 +364,52 @@ def _gemini_stock_data(symbol: str) -> dict[str, Any] | None:
         return None
 
 
+def _chatgpt_stock_data(symbol: str) -> dict[str, Any] | None:
+    """Ask ChatGPT to look up stock data using the same prompt template.
+
+    Returns None when ChatGPT is not configured, or the call fails to return valid JSON.
+    """
+    if _openai_client is None:
+        return None
+    if STOCK_PROMPT_TEMPLATE is None:
+        log.warning("Stock prompt template not loaded; cannot call ChatGPT")
+        return None
+    try:
+        prompt = STOCK_PROMPT_TEMPLATE.replace("{TICKER}", symbol.upper())
+        response = _openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=1500,
+            temperature=0.0,
+        )
+        text = response.choices[0].message.content.strip()
+        # Strip markdown fences if ChatGPT added them despite the prompt rules
+        if text.startswith("```json"):
+            text = text[7:]
+        if text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+        data = json.loads(text)
+        if not isinstance(data, dict) or "ticker" not in data:
+            log.warning("ChatGPT returned JSON without ticker field: %s", text[:200])
+            return None
+        return data
+    except json.JSONDecodeError as exc:
+        log.warning("ChatGPT returned invalid JSON for %s: %s — text: %s", symbol, exc, text[:300])
+        return None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ChatGPT stock lookup failed for %s: %s", symbol, exc)
+        return None
+
+
 def _ai_stock_data(symbol: str) -> dict[str, Any] | None:
-    """Route to the configured AI provider (claude or gemini)."""
+    """Route to the configured AI provider (claude, gemini, or chatgpt)."""
     if AI_PROVIDER == "gemini":
         return _gemini_stock_data(symbol)
+    if AI_PROVIDER == "chatgpt":
+        return _chatgpt_stock_data(symbol)
     return _claude_stock_data(symbol)
 
 
@@ -531,11 +586,26 @@ def gemini_stock(symbol: str) -> dict[str, Any]:
     return data
 
 
+@app.get("/api/chatgpt/stock/{symbol}", response_model=dict[str, Any])
+def chatgpt_stock(symbol: str) -> dict[str, Any]:
+    """Get stock data from ChatGPT using the same prompt file format.
+
+    Requires CHATGPT_API_KEY in backend/.env.
+    """
+    data = _chatgpt_stock_data(symbol.upper())
+    if data is None:
+        raise HTTPException(
+            status_code=503,
+            detail="ChatGPT stock lookup unavailable. Check CHATGPT_API_KEY and prompt file.",
+        )
+    return data
+
+
 @app.get("/api/ai/stock/{symbol}", response_model=dict[str, Any])
 def ai_stock(symbol: str) -> dict[str, Any]:
     """Get stock data from whichever AI provider is configured via AI_PROVIDER.
 
-    AI_PROVIDER=claude (default) or AI_PROVIDER=gemini.
+    AI_PROVIDER=claude (default), AI_PROVIDER=gemini, or AI_PROVIDER=chatgpt.
     Switch by editing AI_PROVIDER in backend/.env and restarting the server.
     """
     data = _ai_stock_data(symbol.upper())
@@ -554,6 +624,7 @@ def ai_provider_info() -> dict[str, Any]:
         "provider": AI_PROVIDER,
         "claude_configured": _claude_client is not None,
         "gemini_configured": _gemini_model is not None,
+        "chatgpt_configured": _openai_client is not None,
     }
 
 

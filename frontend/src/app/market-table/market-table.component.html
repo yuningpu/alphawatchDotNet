@@ -8,11 +8,9 @@
     <thead>
       <tr>
         <th>Symbol</th>
-        <th>Company</th>
         <th>Close (Today)</th>
         <th>Current Price</th>
         <th>Change</th>
-        <th>Session</th>
       </tr>
     </thead>
     <tbody>
@@ -20,29 +18,27 @@
         @for (sym of symbolList(); track sym) {
           <tr class="loading-row">
             <td class="symbol">{{ sym }}</td>
-            <td colspan="5">
+            <td colspan="3">
               <div class="spinner"></div>
-              <span>Loading from Claude…</span>
+              <span>Loading from Finnhub…</span>
             </td>
           </tr>
         }
       } @else if (rows().length === 0) {
         <tr>
-          <td colspan="6" class="empty">No Claude stock data available.</td>
+          <td colspan="4" class="empty">No market data available from Finnhub.</td>
         </tr>
       } @else {
-        @for (row of rows(); track row.ticker) {
+        @for (row of rows(); track row.symbol) {
           <tr>
-            <td class="symbol">{{ row.ticker }}</td>
-            <td class="company">{{ row.company_name || '—' }}</td>
-            <td class="close">{{ row.regular_session?.close | currency: row.currency ?? 'USD' }}</td>
-            <td class="current">{{ row.current_price | currency: row.currency ?? 'USD' }}</td>
+            <td class="symbol">{{ row.symbol }}</td>
+            <td class="close">{{ row.close | currency: 'USD' }}</td>
+            <td class="current">{{ row.current_price | currency: 'USD' }}</td>
             <td class="change"
-                [class.positive]="(row.current_change ?? 0) >= 0"
-                [class.negative]="(row.current_change ?? 0) < 0">
-              {{ row.current_change | number: '1.2-2' }} ({{ row.current_change_pct | number: '1.2-2' }}%)
+                [class.positive]="row.change >= 0"
+                [class.negative]="row.change < 0">
+              {{ row.change | number: '1.2-2' }} ({{ row.changePercent | number: '1.2-2' }}%)
             </td>
-            <td class="session">{{ row.market_session }}</td>
           </tr>
         }
       }
