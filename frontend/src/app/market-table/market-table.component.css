@@ -1,0 +1,79 @@
+.market-table {
+  max-width: 680px;
+  margin: 2rem auto 1rem;
+  padding: 0 1rem;
+}
+
+.table-title {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin: 0 0 1rem;
+  color: #111827;
+}
+
+.market-table table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background: color-mix(in srgb, #ffffff 70%, transparent);
+}
+
+.market-table th,
+.market-table td {
+  text-align: left;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 0.9375rem;
+}
+
+.market-table th {
+  background: color-mix(in srgb, #111827 8%, transparent);
+  font-weight: 600;
+  color: #374151;
+}
+
+.market-table td.symbol {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #111827;
+}
+
+.market-table td.close {
+  color: #6b7280;
+}
+
+.market-table td.current {
+  font-weight: 600;
+}
+
+.market-table td.change {
+  font-weight: 600;
+}
+
+.market-table td.change.positive {
+  color: #22c55e;
+}
+
+.market-table td.change.negative {
+  color: #ef4444;
+}
+
+.market-table td.empty {
+  color: #9ca3af;
+  padding: 1.5rem;
+}
+
+/* Mock data indicator */
+.market-table .symbol::after {
+  content: attr(data-mock);
+  font-size: 0.625rem;
+  font-weight: 400;
+  margin-left: 0.5rem;
+  opacity: 0.6;
+}
+
+.empty-state p {
+  margin: 0.5rem 0;
+}

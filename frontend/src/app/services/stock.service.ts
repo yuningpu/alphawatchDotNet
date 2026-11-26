@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { StockQuote, WatchlistItem } from '../models/stock';
+import { StockQuote, WatchlistItem, MarketRow } from '../models/stock';
 
 const API_BASE = '/api';
 
@@ -29,6 +29,11 @@ export class StockService {
   /** Single quote lookup. */
   getQuote(symbol: string): Observable<StockQuote> {
     return this.http.get<StockQuote>(`${API_BASE}/stocks/${encodeURIComponent(symbol)}`);
+  }
+
+  /** Market summary: today's close vs current price for given symbols. */
+  getMarketSummary(symbols: string): Observable<MarketRow[]> {
+    return this.http.get<MarketRow[]>(`${API_BASE}/market/summary`, { params: { symbols } });
   }
 
   health(): Observable<{ status: string; service: string }> {

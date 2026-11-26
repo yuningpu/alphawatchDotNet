@@ -14,3 +14,12 @@ export interface WatchlistItem {
   symbol: string;
   quote: StockQuote;
 }
+
+export interface MarketRow {
+  symbol: string;
+  close: number;
+  current: number;
+  change: number;
+  changePercent: number;
+  mock: boolean;
+}

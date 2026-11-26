@@ -1,0 +1,42 @@
+@if (error()) {
+  <div class="alert-error">{{ error() }}</div>
+}
+
+@if (loading() && rows().length === 0) {
+  <div class="loading-banner">Loading market summary…</div>
+}
+
+<section class="market-table">
+  <h2 class="table-title">Market Snapshot</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Symbol</th>
+        <th>Close (Today)</th>
+        <th>After Hours</th>
+        <th>Change</th>
+      </tr>
+    </thead>
+    <tbody>
+      @if (rows().length === 0 && !loading()) {
+        <tr>
+          <td colspan="4" class="empty">No market data available.</td>
+        </tr>
+      } @else {
+        @for (row of rows(); track row.symbol) {
+          <tr>
+            <td class="symbol">{{ row.symbol }}</td>
+            <td class="close">{{ row.close | currency: 'USD' }}</td>
+            <td class="current">{{ row.current | currency: 'USD' }}</td>
+            <td class="change"
+                [class.positive]="row.change >= 0"
+                [class.negative]="row.change < 0">
+              @if (row.change >= 0) { ▲ } @else { ▼ }
+              {{ row.change | number: '1.2-2' }} ({{ row.changePercent | number: '1.2-2' }}%)
+            </td>
+          </tr>
+        }
+      }
+    </tbody>
+  </table>
+</section>
