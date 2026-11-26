@@ -106,7 +106,7 @@ def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
         return {
             "symbol": symbol.upper(),
             "close": round(current, 2),       # today's close (current price)
-            "previous_close": round(prev_close, 2),
+            "current_price": round(current, 2),   # current / after-hours price
             "change": round(change, 2),
             "changePercent": round(change / prev_close * 100, 2),
             "mock": False,
@@ -242,8 +242,8 @@ class QuoteResponse(BaseModel):
 
 class MarketRow(BaseModel):
     symbol: str
-    close: float          # today's close (current price)
-    previous_close: float # previous close (yesterday)
+    close: float       # today's close (current price)
+    current_price: float  # current / after-hours price
     change: float
     changePercent: float
     mock: bool

@@ -9,7 +9,7 @@
       <tr>
         <th>Symbol</th>
         <th>Close (Today)</th>
-        <th>Previous Close</th>
+        <th>Current Price</th>
         <th>Change</th>
       </tr>
     </thead>
@@ -33,7 +33,7 @@
           <tr>
             <td class="symbol">{{ row.symbol }}</td>
             <td class="close">{{ row.close | currency: 'USD' }}</td>
-            <td class="previous">{{ row.previous_close | currency: 'USD' }}</td>
+            <td class="current">{{ row.current_price | currency: 'USD' }}</td>
             <td class="change"
                 [class.positive]="row.change >= 0"
                 [class.negative]="row.change < 0">
