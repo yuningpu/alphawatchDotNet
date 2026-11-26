@@ -44,8 +44,8 @@
   color: #6b7280;
 }
 
-.market-table td.current {
-  font-weight: 600;
+.market-table td.previous {
+  color: #6b7280;
 }
 
 .market-table td.change {
@@ -63,15 +63,6 @@
 .market-table td.empty {
   color: #9ca3af;
   padding: 1.5rem;
-}
-
-/* Mock data indicator */
-.market-table .symbol::after {
-  content: attr(data-mock);
-  font-size: 0.625rem;
-  font-weight: 400;
-  margin-left: 0.5rem;
-  opacity: 0.6;
 }
 
 .empty-state p {

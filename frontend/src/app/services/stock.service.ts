@@ -36,6 +36,11 @@ export class StockService {
     return this.http.get<MarketRow[]>(`${API_BASE}/market/summary`, { params: { symbols } });
   }
 
+  /** Configured ticker symbols (from backend config.json). */
+  getConfig(): Observable<{ symbols: string[] }> {
+    return this.http.get<{ symbols: string[] }>(`${API_BASE}/config`);
+  }
+
   health(): Observable<{ status: string; service: string }> {
     return this.http.get<{ status: string; service: string }>(`${API_BASE}/health`);
   }

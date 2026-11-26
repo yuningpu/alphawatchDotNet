@@ -12,30 +12,48 @@ import { MarketRow } from '../models/stock';
 export class MarketTableComponent implements OnInit {
   private stockService = inject(StockService);
 
-  /** Symbols shown in the summary table. */
-  readonly symbols = 'NVDA,PLTR,AMD';
-
-  /** Parsed symbol list for rendering placeholder rows while loading. */
-  readonly symbolList = this.symbols.split(',').map((s) => s.trim());
+  /** Symbols configured in backend/config.json (fetched at runtime). */
+  readonly symbolList = signal<string[]>([]);
 
   /** Fetched rows. */
   readonly rows = signal<MarketRow[]>([]);
 
-  /** Whether the initial fetch is in flight. */
+  /** Whether data is being (re)fetched. */
   readonly loading = signal(false);
 
-  /** Error message if the fetch fails entirely. */
+  /** Error message if fetching fails entirely. */
   readonly error = signal('');
 
   ngOnInit() {
-    this.load();
-    setInterval(() => this.load(), 30_000);
+    this.loadConfig();
+    setInterval(() => this.loadSummary(), 30_000);
   }
 
-  load() {
+  /** Fetch the configured symbol list from the backend. */
+  loadConfig() {
+    this.stockService.getConfig().subscribe({
+      next: (cfg) => {
+        this.symbolList.set(cfg.symbols || []);
+        this.loadSummary();
+      },
+      error: () => {
+        // Fall back to a sensible default if config is unavailable.
+        this.symbolList.set(['NVDA']);
+        this.loadSummary();
+      },
+    });
+  }
+
+  /** Fetch market summary rows for the configured symbols. */
+  loadSummary() {
+    const symbols = this.symbolList().join(',');
+    if (!symbols) {
+      this.loading.set(false);
+      return;
+    }
     this.loading.set(true);
     this.error.set('');
-    this.stockService.getMarketSummary(this.symbols).subscribe({
+    this.stockService.getMarketSummary(symbols).subscribe({
       next: (rows) => {
         this.rows.set(rows);
         this.loading.set(false);

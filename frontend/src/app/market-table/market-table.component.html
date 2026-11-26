@@ -9,13 +9,13 @@
       <tr>
         <th>Symbol</th>
         <th>Close (Today)</th>
-        <th>After Hours</th>
+        <th>Previous Close</th>
         <th>Change</th>
       </tr>
     </thead>
     <tbody>
-      @if (loading()) {
-        @for (sym of symbolList; track sym) {
+      @if (loading() && rows().length === 0) {
+        @for (sym of symbolList(); track sym) {
           <tr class="loading-row">
             <td class="symbol">{{ sym }}</td>
             <td colspan="3">
@@ -33,7 +33,7 @@
           <tr>
             <td class="symbol">{{ row.symbol }}</td>
             <td class="close">{{ row.close | currency: 'USD' }}</td>
-            <td class="current">{{ row.current | currency: 'USD' }}</td>
+            <td class="previous">{{ row.previous_close | currency: 'USD' }}</td>
             <td class="change"
                 [class.positive]="row.change >= 0"
                 [class.negative]="row.change < 0">

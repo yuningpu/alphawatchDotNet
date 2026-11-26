@@ -17,8 +17,8 @@ export interface WatchlistItem {
 
 export interface MarketRow {
   symbol: string;
-  close: number;
-  current: number;
+  close: number;          // today's close (current price)
+  previous_close: number; // previous close (yesterday)
   change: number;
   changePercent: number;
   mock: boolean;

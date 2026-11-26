@@ -35,6 +35,14 @@ DATA_FILE = BACKEND_DIR / "watchlist.json"
 load_dotenv(BACKEND_DIR / ".env")
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 
+# Configured symbols (never hardcoded - see app/config.json)
+CONFIG_FILE = APP_DIR / "config.json"
+try:
+    _cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    CONFIG_SYMBOLS = [str(s).strip().upper() for s in _cfg.get("symbols", []) if str(s).strip()]
+except Exception:
+    CONFIG_SYMBOLS = ["NVDA"]
+
 # ---------------------------------------------------------------------------
 # Finnhub live quotes (preferred when FINNHUB_API_KEY is set)
 # ---------------------------------------------------------------------------
@@ -71,7 +79,15 @@ def _finnhub_quote(symbol: str) -> dict[str, Any] | None:
 
 
 def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
-    """Finnhub summary: previous close vs current price. Returns None on failure."""
+    """Finnhub summary: today's close vs current price.
+
+    Finnhub's free /quote endpoint returns ``c`` (current price) and
+    ``pc`` (previous close). After the regular session ends, ``c`` holds
+    today's closing price / latest price, so ``close`` below is today's
+    close. There is no separate after-hours field on the free tier, so
+    the current price doubles as the after-hours current price.
+    Returns None on failure.
+    """
     if not FINNHUB_API_KEY:
         return None
     try:
@@ -82,15 +98,15 @@ def _finnhub_summary(symbol: str) -> dict[str, Any] | None:
         )
         resp.raise_for_status()
         data = resp.json()
-        current = float(data.get("c") or 0.0)
-        prev_close = float(data.get("pc") or 0.0)
+        current = float(data.get("c") or 0.0)      # today's close / current price
+        prev_close = float(data.get("pc") or 0.0)  # previous close (yesterday)
         if not current or not prev_close:
             return None
         change = current - prev_close
         return {
             "symbol": symbol.upper(),
-            "close": round(prev_close, 2),
-            "current": round(current, 2),
+            "close": round(current, 2),       # today's close (current price)
+            "previous_close": round(prev_close, 2),
             "change": round(change, 2),
             "changePercent": round(change / prev_close * 100, 2),
             "mock": False,
@@ -157,13 +173,14 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
             close = float(hist["Close"].iloc[-1]) if not hist.empty else float(fi.get("previous_close") or current)
         except Exception:
             close = float(fi.get("previous_close") or current)
+        prev_close = float(fi.get("previous_close") or close)
         change = current - close
         return {
             "symbol": symbol.upper(),
-            "close": round(close, 2),
-            "current": round(current, 2),
+            "close": round(close, 2),       # today's close
+            "previous_close": round(prev_close, 2),
             "change": round(change, 2),
-            "changePercent": round(change / close * 100, 2) if close else 0.0,
+            "changePercent": round(change / prev_close * 100, 2) if prev_close else 0.0,
             "mock": False,
         }
     except Exception as exc:  # noqa: BLE001
@@ -225,8 +242,8 @@ class QuoteResponse(BaseModel):
 
 class MarketRow(BaseModel):
     symbol: str
-    close: float
-    current: float
+    close: float          # today's close (current price)
+    previous_close: float # previous close (yesterday)
     change: float
     changePercent: float
     mock: bool
@@ -302,9 +319,17 @@ def remove_from_watchlist(symbol: str) -> dict[str, str]:
     return {"status": "removed", "symbol": symbol}
 
 
+@app.get("/api/config", response_model=dict[str, list[str]])
+def get_config() -> dict[str, list[str]]:
+    return {"symbols": CONFIG_SYMBOLS}
+
+
 @app.get("/api/market/summary", response_model=list[MarketRow])
-def market_summary(symbols: str = "NVDA,PLTR,AMD") -> list[MarketRow]:
-    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
+def market_summary(symbols: str = "") -> list[MarketRow]:
+    if symbols:
+        syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
+    else:
+        syms = list(CONFIG_SYMBOLS)[:20]
     results: list[MarketRow] = []
     for s in syms:
         try:
