@@ -34,6 +34,29 @@ DATA_FILE = BACKEND_DIR / "watchlist.json"
 # Load environment variables from backend/.env (never committed to git)
 load_dotenv(BACKEND_DIR / ".env")
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+
+# Placeholder prompt - customize this to change how Claude analyzes a stock.
+# The {symbol} and {quote_block} placeholders are filled in per request.
+CLAUDE_PROMPT_TEMPLATE = """You are a market analyst for a stock watchlist app.
+
+Here is the latest data for {symbol}:
+{quote_block}
+
+Using ONLY the data above, write a concise plain-English summary (2-3 sentences)
+describing the current price and the day's move. Do not invent prices and do not
+give financial advice."""
+
+# Claude client (only created when an API key is present)
+_claude_client = None
+if ANTHROPIC_API_KEY:
+    try:
+        from anthropic import Anthropic
+
+        _claude_client = Anthropic(api_key=ANTHROPIC_API_KEY)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not initialize Anthropic client: %s", exc)
+        _claude_client = None
 
 # Configured symbols (never hardcoded - see app/config.json)
 CONFIG_FILE = APP_DIR / "config.json"
@@ -200,6 +223,69 @@ def get_summary(symbol: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Claude analysis (AI-powered stock commentary)
+# ---------------------------------------------------------------------------
+
+
+class ClaudeAnalysisRequest(BaseModel):
+    symbol: str
+
+
+class ClaudeAnalysisResponse(BaseModel):
+    symbol: str
+    quote: dict[str, Any]
+    analysis: str
+    mock: bool
+
+
+def _build_quote_block(quote: dict[str, Any]) -> str:
+    """Turn a quote dict into a short text block for Claude."""
+    lines = []
+    if "price" in quote:
+        lines.append(f"Current price: ${quote['price']}")
+    if "close" in quote:
+        lines.append(f"Close (today): ${quote['close']}")
+    if "current_price" in quote:
+        lines.append(f"Current price: ${quote['current_price']}")
+    if "change" in quote:
+        lines.append(f"Change: {quote['change']} ({quote.get('changePercent', 0)}%)")
+    if "currency" in quote:
+        lines.append(f"Currency: {quote['currency']}")
+    if "exchange" in quote:
+        lines.append(f"Exchange: {quote['exchange']}")
+    if "name" in quote:
+        lines.append(f"Name: {quote['name']}")
+    return "\n".join(lines)
+
+
+def _claude_analysis(symbol: str, quote: dict[str, Any]) -> str | None:
+    """Ask Claude to summarize the stock quote using CLAUDE_PROMPT_TEMPLATE.
+
+    Returns None when Claude is not configured or the call fails.
+    """
+    if _claude_client is None:
+        return None
+    try:
+        quote_block = _build_quote_block(quote)
+        prompt = CLAUDE_PROMPT_TEMPLATE.replace("{symbol}", symbol.upper()).replace(
+            "{quote_block}", quote_block
+        )
+        response = _claude_client.messages.create(
+            model="claude-3-5-sonnet-20241022",
+            max_tokens=300,
+            temperature=0.7,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        text = "".join(
+            block.text for block in response.content if hasattr(block, "text")
+        ).strip()
+        return text or None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Claude analysis failed for %s: %s", symbol, exc)
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Watchlist persistence (JSON file, survives restarts)
 # ---------------------------------------------------------------------------
 
@@ -338,6 +424,28 @@ def market_summary(symbols: str = "") -> list[MarketRow]:
             log.warning("Skipping symbol %s - market data unavailable", s)
             continue
     return results
+
+
+@app.get("/api/claude/analysis/{symbol}", response_model=ClaudeAnalysisResponse)
+def claude_analysis(symbol: str) -> ClaudeAnalysisResponse:
+    """Get Claude's AI analysis of a stock quote.
+
+    Requires ANTHROPIC_API_KEY in backend/.env.
+    The prompt is defined by CLAUDE_PROMPT_TEMPLATE at the top of this file.
+    """
+    quote = get_quote(symbol.upper())
+    analysis = _claude_analysis(symbol.upper(), quote)
+    if analysis is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Claude analysis unavailable. Check ANTHROPIC_API_KEY and prompt template.",
+        )
+    return ClaudeAnalysisResponse(
+        symbol=symbol.upper(),
+        quote=quote,
+        analysis=analysis,
+        mock=quote.get("mock", False),
+    )
 
 
 @app.get("/api/stocks/{symbol}", response_model=QuoteResponse)
