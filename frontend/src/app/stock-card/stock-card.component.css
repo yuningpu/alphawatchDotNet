@@ -1,0 +1,71 @@
+.stock-card {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 140px;
+  height: 100px;
+  margin: 0.5rem 0.75rem;
+  padding: 0.75rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--gray-200) 20%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.stock-card:hover {
+  background: color-mix(in srgb, var(--gray-200) 30%, transparent);
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.stock-card:active {
+  background: color-mix(in srgb, var(--gray-200) 40%, transparent);
+}
+
+.symbol {
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--gray-500);
+  margin-bottom: 0.25rem;
+  white-space: nowrap;
+}
+
+.price {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1;
+  margin-bottom: 0.125rem;
+}
+
+.price.loading {
+  color: var(--gray-400);
+}
+
+.change {
+  font-size: 0.8125rem;
+  margin-top: 0.125rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.change.positive {
+  color: #22c55e;
+}
+
+.change.negative {
+  color: #ef4444;
+}
+
+/* Sparkline canvas */
+.sparkline {
+  margin-top: 0.25rem;
+  width: 120px !important;
+  height: 40px !important;
+}

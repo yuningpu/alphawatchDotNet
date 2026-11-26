@@ -1,0 +1,24 @@
+<div class="card-inner">
+  <div class="top-row">
+    <span class="symbol">{{ symbol() }}</span>
+    <button class="remove-btn" type="button" title="Remove from watchlist"
+            aria-label="Remove {{ symbol() }}">&times;</button>
+  </div>
+
+  @if (quote(); as q) {
+    <div class="price">{{ q.price | currency: q.currency }}</div>
+    <div class="change"
+         [class.positive]="q.change >= 0"
+         [class.negative]="q.change < 0">
+      @if (q.change >= 0) { ▲ } @else { ▼ }
+      {{ q.change | number: '1.2-2' }} ({{ q.changePercent | number: '1.2-2' }}%)
+    </div>
+    <div class="name" [title]="q.name">{{ q.name }}</div>
+    @if (q.mock) {
+      <span class="mock-badge" title="Mock data - yfinance unavailable">MOCK</span>
+    }
+    <canvas #sparklineCanvas class="sparkline" width="120" height="40"></canvas>
+  } @else {
+    <div class="price loading">Loading…</div>
+  }
+</div>

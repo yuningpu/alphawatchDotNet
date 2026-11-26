@@ -1,0 +1,1 @@
+"""Alpha Watch backend - stock watchlist tracker."""

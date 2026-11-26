@@ -1,0 +1,37 @@
+import { Injectable } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { Observable } from 'rxjs';
+import { StockQuote, WatchlistItem } from '../models/stock';
+
+const API_BASE = '/api';
+
+@Injectable({ providedIn: 'root' })
+export class StockService {
+  constructor(private http: HttpClient) {}
+
+  /** Full watchlist, each item resolved to a live quote. */
+  getWatchlist(): Observable<WatchlistItem[]> {
+    return this.http.get<WatchlistItem[]>(`${API_BASE}/watchlist`);
+  }
+
+  /** Add a symbol to the watchlist. */
+  addSymbol(symbol: string): Observable<WatchlistItem> {
+    return this.http.post<WatchlistItem>(`${API_BASE}/watchlist`, { symbol });
+  }
+
+  /** Remove a symbol from the watchlist. */
+  removeSymbol(symbol: string): Observable<{ status: string; symbol: string }> {
+    return this.http.delete<{ status: string; symbol: string }>(
+      `${API_BASE}/watchlist/${encodeURIComponent(symbol)}`
+    );
+  }
+
+  /** Single quote lookup. */
+  getQuote(symbol: string): Observable<StockQuote> {
+    return this.http.get<StockQuote>(`${API_BASE}/stocks/${encodeURIComponent(symbol)}`);
+  }
+
+  health(): Observable<{ status: string; service: string }> {
+    return this.http.get<{ status: string; service: string }>(`${API_BASE}/health`);
+  }
+}

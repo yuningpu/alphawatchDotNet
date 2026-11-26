@@ -1,0 +1,43 @@
+:host {
+  --accent-blue: #3b82f6;
+  --accent-blue-dark: #2563eb;
+  --gray-900: #111827;
+  --gray-800: #1f2937;
+  --gray-700: #374151;
+  --gray-500: #6b7280;
+  --gray-200: #e5e7eb;
+}
+
+.app-header {
+  background: var(--gray-900);
+  color: white;
+  padding: 1.5rem 2rem;
+  margin: -1rem -1rem 2rem;
+  border-radius: 0 0 12px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.app-header h1 {
+  font-size: 1.75rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.app-header p {
+  font-size: 0.875rem;
+  opacity: 0.8;
+  margin: 0;
+}
+
+.main-content {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+/* Router outlet spacing */
+router-outlet {
+  margin-top: 2rem;
+}
