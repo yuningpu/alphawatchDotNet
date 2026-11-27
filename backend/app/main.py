@@ -16,6 +16,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,8 @@ if CHATGPT_API_KEY:
 DYNAMODB_TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "alpha-watch-stock-cache")
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "3600"))
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+_AWS_ACCESS_KEY_ID = _get_secret("AWS_ACCESS_KEY_ID")
+_AWS_SECRET_ACCESS_KEY = _get_secret("AWS_SECRET_ACCESS_KEY")
 
 
 class StockCache:
@@ -114,23 +117,50 @@ class StockCache:
     On lookup, returns cached data only if it is newer than CACHE_TTL_SECONDS.
     """
 
-    def __init__(self):
+    def __init__(self, namespace: str = ""):
         self.table_name = DYNAMODB_TABLE_NAME
         self.ttl_seconds = CACHE_TTL_SECONDS
         self.region = AWS_REGION
+        self.namespace = namespace
         self._table = None
+
+    def _key(self, symbol: str) -> str:
+        # Different lookups (quote / summary / ai) store different shapes, so
+        # they must not share a cache key.
+        sym = symbol.upper()
+        return f"{self.namespace}:{sym}" if self.namespace else sym
+
+    @staticmethod
+    def _to_dynamo(value: Any) -> Any:
+        """DynamoDB rejects Python floats; round-trip through JSON as Decimal."""
+        return json.loads(json.dumps(value), parse_float=Decimal)
+
+    @staticmethod
+    def _from_dynamo(value: Any) -> Any:
+        if isinstance(value, Decimal):
+            return int(value) if value == value.to_integral_value() else float(value)
+        if isinstance(value, dict):
+            return {k: StockCache._from_dynamo(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [StockCache._from_dynamo(v) for v in value]
+        return value
 
     @property
     def table(self):
         if self._table is None:
-            self._table = boto3.resource("dynamodb", region_name=self.region).Table(
-                self.table_name
-            )
+            kwargs: dict[str, Any] = {"region_name": self.region}
+            # Pass credentials from .env explicitly so boto3 does not fall back
+            # to a stale shared credentials file that can shadow them.
+            if _AWS_ACCESS_KEY_ID and _AWS_SECRET_ACCESS_KEY:
+                kwargs["aws_access_key_id"] = _AWS_ACCESS_KEY_ID
+                kwargs["aws_secret_access_key"] = _AWS_SECRET_ACCESS_KEY
+            self._table = boto3.resource("dynamodb", **kwargs).Table(self.table_name)
         return self._table
 
     def get(self, symbol: str) -> dict[str, Any] | None:
+        # A cache problem must never break the price lookup, so catch broadly.
         try:
-            resp = self.table.get_item(Key={"symbol": symbol.upper()})
+            resp = self.table.get_item(Key={"symbol": self._key(symbol)})
             item = resp.get("Item")
             if not item:
                 return None
@@ -142,8 +172,8 @@ class StockCache:
                 seconds=self.ttl_seconds
             ):
                 return None
-            return item.get("data")
-        except ClientError as exc:
+            return self._from_dynamo(item.get("data"))
+        except Exception as exc:  # noqa: BLE001
             log.warning("Cache get failed for %s: %s", symbol, exc)
             return None
 
@@ -151,12 +181,12 @@ class StockCache:
         try:
             self.table.put_item(
                 Item={
-                    "symbol": symbol.upper(),
-                    "data": data,
+                    "symbol": self._key(symbol),
+                    "data": self._to_dynamo(data),
                     "cached_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
-        except ClientError as exc:
+        except Exception as exc:  # noqa: BLE001
             log.warning("Cache put failed for %s: %s", symbol, exc)
 
 
@@ -271,7 +301,7 @@ def _live_quote(symbol: str) -> dict[str, Any] | None:
     avoid extending the block. Results are cached in DynamoDB for
     CACHE_TTL_SECONDS (default 1 hour).
     """
-    cache = StockCache()
+    cache = StockCache("quote")
     cached = cache.get(symbol)
     if cached is not None:
         log.info("Cache hit for %s (DynamoDB)", symbol)
@@ -345,44 +375,59 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
     avoid extending the block. Results are cached in DynamoDB for
     CACHE_TTL_SECONDS (default 1 hour).
     """
-    cache = StockCache()
+    cache = StockCache("summary")
     cached = cache.get(symbol)
     if cached is not None:
         log.info("Cache hit for %s (DynamoDB)", symbol)
         return cached
 
-    # Yahoo Finance first — uses the chart API (works when quoteSummary is rate-limited).
+    # Yahoo Finance first — uses the chart API with 1-minute candles and
+    # includePrePost=true so the latest candle close reflects the current /
+    # after-hours price. regularMarketPrice is the regular-session close.
     try:
         import requests
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol.upper()}?range=1d&interval=1d"
+        url = (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol.upper()}"
+            "?range=1d&interval=1m&includePrePost=true"
+        )
         resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         if resp.status_code != 200:
             raise ValueError(f"Yahoo chart returned HTTP {resp.status_code}")
         chart = resp.json()["chart"]["result"][0]
         meta = chart["meta"]
-        current = float(meta.get("postMarketPrice") or meta.get("regularMarketPrice") or 0.0)
-        if not current:
-            current = None
-        # Regular session close from today's candles.
+
+        # Today's regular-session close.
+        close = float(meta.get("regularMarketPrice") or 0.0) or None
+        if close is None:
+            close = float(meta.get("chartPreviousClose") or 0.0)
+
+        # Current price = last non-null 1-minute candle close (includes
+        # after-hours/pre-market trades when includePrePost=true).
+        current = None
         try:
             closes = chart["indicators"]["quote"][0]["close"]
-            close = float(closes[-1]) if closes and closes[-1] is not None else None
+            for c in reversed(closes):
+                if c is not None:
+                    current = float(c)
+                    break
         except Exception:
-            close = None
-        if close is None:
-            close = float(meta.get("chartPreviousClose") or meta.get("regularMarketPrice") or 0.0)
-        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or close or 0.0)
+            current = None
+        if current is None:
+            current = float(meta.get("postMarketPrice") or close or 0.0)
 
-        # If we have no usable price data at all from Yahoo Finance,
-        # fall back to Finnhub.
-        if current is None and close is None:
+        prev_close = float(
+            meta.get("chartPreviousClose") or meta.get("previousClose") or close or 0.0
+        )
+
+        if not close and not current:
             quote = _finnhub_summary(symbol)
             if quote is not None:
                 cache.put(symbol, quote)
             return quote
 
-        # Build the result from whatever we have.
-        if current is None:
+        if not close:
+            close = current
+        if not current:
             current = close
         change = current - close
         data = {
@@ -391,7 +436,8 @@ def _live_summary(symbol: str) -> dict[str, Any] | None:
             "previous_close": round(prev_close, 2),
             "current_price": round(current, 2),
             "change": round(change, 2),
-            "changePercent": round(change / prev_close * 100, 2) if prev_close else 0.0,
+            # After-hours move is measured against today's close, like Yahoo.
+            "changePercent": round(change / close * 100, 2) if close else 0.0,
             "mock": False,
         }
         cache.put(symbol, data)
@@ -555,7 +601,7 @@ def _ai_stock_data(symbol: str) -> dict[str, Any] | None:
     than CACHE_TTL_SECONDS, returns it without calling the AI provider.
     Otherwise calls the provider and stores the result in the cache.
     """
-    cache = StockCache()
+    cache = StockCache("ai")
     cached = cache.get(symbol)
     if cached is not None:
         log.info("Cache hit for %s (DynamoDB)", symbol)

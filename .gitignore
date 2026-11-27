@@ -76,3 +76,22 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# =====================
+# .NET / Visual Studio
+# =====================
+.vs/
+bin/
+obj/
+*.user
+*.suo
+[Oo]bj/
+[Bb]in/
+
+# =====================
+# Secrets / runtime config
+# =====================
+# Do not commit API keys or runtime secrets — use environment variables or
+# a local user file (e.g. UserSecrets) that is git-ignored.
+appsettings.json
+appsettings.Development.json
